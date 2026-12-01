@@ -63,12 +63,12 @@ def test_watchdog_sells_before_an_early_close_even_when_trading_is_suspended():
     protection.assert_not_called()
 
 
-def _run_eod(open_after_close):
+def _run_eod(open_after_close, stuck=None):
     from core.protection import ProtectionStatus
     clear = ProtectionStatus(tier=0, action="none", reason="", suspended=False)
     returns = {
         "sessions.eod.is_trading_day": True, "core.market_calendar.check_market_day": MagicMock(open=True),
-        "sessions.eod.settle_earlier_positions": [], "sessions.eod.get_today_session_id": "sess-1",
+        "sessions.eod.settle_earlier_positions": ([], stuck or []), "sessions.eod.get_today_session_id": "sess-1",
         "sessions.eod.load_agent_config": {"enable_learning_agent": False}, "sessions.eod.load_params": MagicMock(),
         "sessions.eod.TraceLogger": MagicMock(), "sessions.eod.reconcile_positions": {"entry_updated": 0, "exits_synced": 0, "errors": 0},
         "core.position_report.run_report": {"status": "match", "ok": True}, "sessions.eod.force_close_positions": 1,
@@ -97,6 +97,11 @@ def test_a_day_with_everything_sold_sends_its_result():
     signals, alert, _ = _run_eod([])
     signals.assert_called_once()
     assert "NOT SOLD YET" not in alert.call_args[0][1]
+
+
+def test_an_earlier_position_still_unsold_is_named_every_day():
+    _, alert, _ = _run_eod([], stuck=[{"ticker": "GILD", "open_date": "2026-11-27"}])
+    assert "STILL NOT SOLD" in alert.call_args[0][1] and "GILD (opened 2026-11-27)" in alert.call_args[0][1]
 
 
 def test_earlier_positions_report_on_the_day_they_were_opened():

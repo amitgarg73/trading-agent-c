@@ -97,20 +97,22 @@ def force_close_positions(session_id: str) -> int:
     return len(positions)
 
 
-def settle_earlier_positions() -> list[dict]:
+def settle_earlier_positions() -> tuple[list[dict], list[dict]]:
     """
     Close positions from earlier days whose sales have filled since, and report those results now.
 
     Each result carries the day the position was opened, so it lands on that day's work. The day's
     own session signals are sent once none of its positions is still open.
+    Returns (closed now, still not sold). The second list is reported every day until it is empty.
     """
     from core.db import get_client
     from core.exits import settle_open_positions
     from evals.outcomes import push_outcome_signals, push_trade_outcomes
 
-    settled = settle_open_positions(opened_before=settle_day())["settled"]
+    result = settle_open_positions(opened_before=settle_day())
+    settled, stuck = result["settled"], result["pending"]
     if not settled:
-        return []
+        return [], stuck
     push_trade_outcomes(settled)
     client = get_client()
     for session_id in sorted({r["session_id"] for r in settled if r.get("session_id")}):
@@ -125,7 +127,7 @@ def settle_earlier_positions() -> list[dict]:
             continue
         total = round(sum(r.get("realized_pnl") or 0.0 for r in rows), 2)
         push_outcome_signals(session_id, total, len(rows), trades=rows)
-    return settled
+    return settled, stuck
 
 
 def reconcile_positions(session_id: str) -> dict:
@@ -339,9 +341,16 @@ def _opening_entry_report(trades: list[dict]) -> str:
         return f"\n\n(entry-basis report unavailable: {e})"
 
 
-def _unsold_report(unsold: list[dict], earlier: list[dict]) -> str:
+def _stuck_line(stuck: list[dict]) -> str:
+    names = ", ".join(f"{r['ticker']} (opened {r.get('open_date')})" for r in stuck)
+    return f"STILL NOT SOLD from an earlier day, check the broker account: {names}"
+
+
+def _unsold_report(unsold: list[dict], earlier: list[dict], stuck: Optional[list[dict]] = None) -> str:
     """What the day's total leaves out, and what earlier days have now added. '' when neither applies."""
     lines = []
+    if stuck:
+        lines.append(_stuck_line(stuck))
     if unsold:
         lines.append(f"NOT SOLD YET (not in the total above): {', '.join(sorted(r['ticker'] for r in unsold))}")
     if earlier:
@@ -456,14 +465,17 @@ def main(argv: Optional[list[str]] = None) -> None:
 
     # argus#2223. Positions an earlier day could not sell before it ended. Independent of whether today has a session.
     earlier: list[dict] = []
+    stuck: list[dict] = []
     if not args.dry_run:
         try:
-            earlier = settle_earlier_positions()
+            earlier, stuck = settle_earlier_positions()
         except Exception as e:
             print(f"[eod] Could not settle earlier positions (continuing): {e}")
 
     session_id = get_today_session_id()
     if not session_id:
+        if stuck:
+            send_alert("Strategy C — Positions not sold", _stuck_line(stuck))
         print("[eod] No premarket session today. Exiting.")
         return
 
@@ -620,7 +632,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         f"({pnl_sign}${perf.realized_pnl:.2f})"
     )
     send_alert(subject, build_daily_summary(perf, trades, learnings) + _opening_entry_report(trades)
-               + _unsold_report(unsold, earlier) + "\n\n" + holdings_text)
+               + _unsold_report(unsold, earlier, stuck) + "\n\n" + holdings_text)
 
     # Finalize session
     pnl_sign = "+" if perf.realized_pnl >= 0 else ""
