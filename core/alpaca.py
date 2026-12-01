@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, time as dt_time
 from typing import Optional
 
 import pytz
@@ -48,10 +48,17 @@ def _nclient():
 
 
 def _is_market_open() -> bool:
-    """True between 9:25 AM and 4:00 PM ET — safe window to poll for fills."""
+    """True between 9:25 AM ET and one minute past the day's close (1:00 PM on early-close days) — safe window to poll for fills."""
+    from core import market_calendar
     now_et = datetime.now(timezone.utc).astimezone(_ET)
+    close = market_calendar.close_time(now_et.date())
     t = (now_et.hour, now_et.minute)
-    return (9, 25) <= t < (16, 1)
+    return (9, 25) <= t < (close.hour, close.minute + 1)
+
+
+def _fully_filled(status) -> bool:
+    """"filled" only. "partially_filled" contains the word and is not it (argus#2223)."""
+    return str(status).lower().split(".")[-1] == "filled"
 
 
 def _order_id(ticker: str) -> str:
@@ -93,6 +100,15 @@ def get_market_session_dates(start, end) -> set:
 # An ask more than this far above the last traded price is not believable and is
 # not used. See _credible_ask below for why this exists.
 MAX_ASK_OVER_LAST = 0.01   # 1%
+
+
+def get_session_close(d) -> Optional[dt_time]:
+    """The exchange's closing time (ET) for `d` from Alpaca's calendar, or None when it holds no session. Raises when the API call fails."""
+    from alpaca.trading.requests import GetCalendarRequest
+    for day in _client().get_calendar(GetCalendarRequest(start=d, end=d)):
+        if day.date == d:
+            return day.close.time()
+    return None
 
 
 def get_last_trade(ticker: str) -> Optional[float]:
@@ -335,14 +351,17 @@ def get_bracket_status(order_id: str) -> dict:
     try:
         order        = _client().get_order_by_id(order_id)
         order_status = str(order.status).lower().split(".")[-1]  # normalize enum prefix
-        entry_filled = order_status in ("filled", "partially_filled")
+        raw_qty      = getattr(order, "filled_qty", None)
+        filled_qty   = float(raw_qty) if isinstance(raw_qty, (int, float, str)) else None
+        # A cancelled or expired order that bought some shares did fill, for that many.
+        entry_filled = order_status in ("filled", "partially_filled") or bool(filled_qty)
         entry_price  = round(float(order.filled_avg_price), 4) if order.filled_avg_price else None
 
         exit_price = None
         exit_reason = None
         exit_filled = False
         for leg in (order.legs or []):
-            if "filled" in str(leg.status).lower() and leg.filled_avg_price:
+            if _fully_filled(leg.status) and leg.filled_avg_price:
                 type_str    = str(leg.order_type).lower()
                 if "trailing" in type_str:
                     exit_reason = "NATIVE_TRAIL"
@@ -361,6 +380,7 @@ def get_bracket_status(order_id: str) -> dict:
             "exit_price":   exit_price,
             "exit_reason":  exit_reason,
             "order_status": order_status,
+            "filled_qty":   filled_qty,
         }
     except Exception as e:
         return {"error": str(e)}
@@ -374,15 +394,14 @@ def get_order_fill(order_id: str) -> tuple[Optional[float], Optional[str]]:
     try:
         order    = _client().get_order_by_id(order_id)
         type_str = str(order.order_type).lower()
-        status   = str(order.status).lower()
 
         # Standalone trailing stop order (not a bracket leg)
-        if "trailing" in type_str and "filled" in status and order.filled_avg_price:
+        if "trailing" in type_str and _fully_filled(order.status) and order.filled_avg_price:
             return float(order.filled_avg_price), "NATIVE_TRAIL"
 
         # Bracket legs
         for leg in (order.legs or []):
-            if "filled" in str(leg.status).lower() and leg.filled_avg_price:
+            if _fully_filled(leg.status) and leg.filled_avg_price:
                 leg_type = str(leg.order_type).lower()
                 if "trailing" in leg_type:
                     reason = "NATIVE_TRAIL"
@@ -394,6 +413,34 @@ def get_order_fill(order_id: str) -> tuple[Optional[float], Optional[str]]:
     except Exception as e:
         print(f"  [alpaca] get_order_fill({order_id[:8]}): {e}")
     return None, None
+
+
+def get_sell_fills(ticker: str, since: datetime) -> Optional[list[dict]]:
+    """
+    READ-ONLY. Every sale of `ticker` from orders submitted after `since`: [{qty, price, filled_at, reason}].
+    None when the broker could not be read, which is not the same as "nothing was sold".
+    """
+    from alpaca.trading.requests import GetOrdersRequest
+    from alpaca.trading.enums import QueryOrderStatus
+    try:
+        orders = _client().get_orders(GetOrdersRequest(
+            status=QueryOrderStatus.ALL, symbols=[ticker], after=since, limit=500, nested=False,
+        ))
+        fills = []
+        for o in orders:
+            side = str(getattr(o.side, "value", o.side)).lower()
+            qty = float(o.filled_qty or 0)
+            if str(o.symbol) != ticker or not side.startswith("sell") or qty <= 0 or not o.filled_avg_price:
+                continue
+            kind = str(getattr(o.order_type, "value", o.order_type)).lower()
+            reason = ("NATIVE_TRAIL" if "trailing" in kind else "STOP" if "stop" in kind
+                      else "TARGET" if "limit" in kind else "eod_forced")
+            filled_at = o.filled_at or o.updated_at or o.submitted_at
+            fills.append({"qty": qty, "price": float(o.filled_avg_price), "filled_at": filled_at, "reason": reason})
+        return fills
+    except Exception as e:
+        print(f"  [alpaca] get_sell_fills({ticker}): {e}")
+        return None
 
 
 def submit_trailing_stop(ticker: str, shares: int, trail_pct: float) -> Optional[str]:

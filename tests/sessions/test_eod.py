@@ -91,145 +91,26 @@ class TestForceClosePositions:
             result = force_close_positions(_SESSION_ID)
         assert result == 2
 
-    def test_updates_status_to_closed(self, mock_supabase):
-        positions = [{"id": "p1", "ticker": "AAPL", "shares": 10, "entry_time": "2026-05-27T09:30:00Z"}]
-        updated = {}
-
-        def capture_update(data):
-            updated.update(data)
-            q = make_query([])
-            q.eq.return_value = q
-            q.execute.return_value = MagicMock(data=[])
-            return q
-
-        q = make_query([])
-        q.update.side_effect = capture_update
-        mock_supabase.table.return_value = q
-
-        with patch("sessions.eod.get_open_positions", return_value=positions):
-            force_close_positions(_SESSION_ID)
-        assert updated.get("status") == "closed"
-        assert updated.get("exit_reason") == "eod_forced"
-
     def test_returns_zero_when_no_open_positions(self, mock_supabase):
         with patch("sessions.eod.get_open_positions", return_value=[]):
             result = force_close_positions(_SESSION_ID)
         assert result == 0
         mock_supabase.table.assert_not_called()
 
-    def test_writes_realized_pnl_from_fill_price(self, mock_supabase):
-        positions = [{"id": "p1", "ticker": "AAPL", "shares": 10, "entry_price": 180.0,
-                      "entry_time": "2026-05-27T09:30:00Z", "alpaca_order_id": None}]
-        updated = {}
-
-        def capture_update(data):
-            updated.update(data)
-            q = make_query([])
-            q.eq.return_value = q
-            q.execute.return_value = MagicMock(data=[])
-            return q
-
-        q = make_query([])
-        q.update.side_effect = capture_update
-        mock_supabase.table.return_value = q
-
+    def test_sells_then_settles_from_the_broker(self, mock_supabase):
+        """argus#2223: force close prices nothing itself. It cancels, sells, then closes from recorded sales."""
+        calls = []
+        positions = [{"id": "p1", "ticker": "AAPL", "shares": 10}]
         with patch("sessions.eod.get_open_positions", return_value=positions), \
-             patch("core.alpaca.cancel_all_orders"), \
-             patch("core.alpaca.close_all_strategy_positions",
-                   return_value=[{"ticker": "AAPL", "success": True, "fill_price": 185.0}]), \
-             patch("core.alpaca.get_position_data", return_value=None):
-            force_close_positions(_SESSION_ID)
-
-        assert updated["realized_pnl"] == pytest.approx(50.0)  # (185 - 180) * 10
-        assert updated["status"] == "closed"
-
-    def test_falls_back_to_alpaca_snapshot_when_fill_unavailable(self, mock_supabase):
-        positions = [{"id": "p1", "ticker": "TSLA", "shares": 5, "entry_price": 200.0,
-                      "entry_time": "2026-05-27T09:30:00Z", "alpaca_order_id": None}]
-        updated = {}
-
-        def capture_update(data):
-            updated.update(data)
-            q = make_query([])
-            q.eq.return_value = q
-            q.execute.return_value = MagicMock(data=[])
-            return q
-
-        q = make_query([])
-        q.update.side_effect = capture_update
-        mock_supabase.table.return_value = q
-
-        with patch("sessions.eod.get_open_positions", return_value=positions), \
-             patch("core.alpaca.cancel_all_orders"), \
-             patch("core.alpaca.close_all_strategy_positions",
-                   return_value=[{"ticker": "TSLA", "success": True, "fill_price": None}]), \
-             patch("core.alpaca.get_position_data",
-                   return_value={"current_price": 210.0, "unrealized_pnl": 75.0}):
-            force_close_positions(_SESSION_ID)
-
-        assert updated["realized_pnl"] == pytest.approx(75.0)
-        assert updated["status"] == "closed"
-
-    def test_writes_zero_when_no_fill_and_no_snapshot(self, mock_supabase):
-        positions = [{"id": "p1", "ticker": "GM", "shares": 20, "entry_price": 50.0,
-                      "entry_time": "2026-05-27T09:30:00Z", "alpaca_order_id": None}]
-        updated = {}
-
-        def capture_update(data):
-            updated.update(data)
-            q = make_query([])
-            q.eq.return_value = q
-            q.execute.return_value = MagicMock(data=[])
-            return q
-
-        q = make_query([])
-        q.update.side_effect = capture_update
-        mock_supabase.table.return_value = q
-
-        with patch("sessions.eod.get_open_positions", return_value=positions), \
-             patch("core.alpaca.cancel_all_orders"), \
-             patch("core.alpaca.close_all_strategy_positions",
-                   return_value=[{"ticker": "GM", "success": True, "fill_price": None}]), \
-             patch("core.alpaca.get_position_data", return_value=None):
-            force_close_positions(_SESSION_ID)
-
-        assert updated["realized_pnl"] == pytest.approx(0.0)
-
-    def test_continues_on_db_error_for_one_position(self, mock_supabase):
-        """A DB failure on one position must not prevent others from being closed."""
-        positions = [
-            {"id": "p1", "ticker": "AAPL", "shares": 10, "entry_price": 180.0,
-             "entry_time": "2026-05-27T09:30:00Z", "alpaca_order_id": None},
-            {"id": "p2", "ticker": "TSLA", "shares": 5,  "entry_price": 200.0,
-             "entry_time": "2026-05-27T09:30:00Z", "alpaca_order_id": None},
-        ]
-        call_count = [0]
-
-        def capture_update(data):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                raise Exception("Supabase timeout")
-            q = make_query([])
-            q.eq.return_value = q
-            q.execute.return_value = MagicMock(data=[])
-            return q
-
-        q = make_query([])
-        q.update.side_effect = capture_update
-        mock_supabase.table.return_value = q
-
-        with patch("sessions.eod.get_open_positions", return_value=positions), \
-             patch("core.alpaca.cancel_all_orders"), \
-             patch("core.alpaca.close_all_strategy_positions",
-                   return_value=[
-                       {"ticker": "AAPL", "success": True, "fill_price": 185.0},
-                       {"ticker": "TSLA", "success": True, "fill_price": 205.0},
-                   ]), \
-             patch("core.alpaca.get_position_data", return_value=None):
-            result = force_close_positions(_SESSION_ID)
-
-        assert result == 2          # still returns count of positions processed
-        assert call_count[0] == 2   # both positions attempted
+             patch("core.alpaca.cancel_all_orders", side_effect=lambda: calls.append("cancel")), \
+             patch("core.alpaca.close_all_strategy_positions", side_effect=lambda: calls.append("sell") or []), \
+             patch("core.alpaca.get_position_data") as unrealized, \
+             patch("core.exits.settle_open_positions",
+                   side_effect=lambda **kw: calls.append("settle") or {"settled": [], "pending": []}):
+            assert force_close_positions(_SESSION_ID) == 1
+        assert calls == ["cancel", "sell", "settle"]
+        unrealized.assert_not_called()
+        mock_supabase.table.assert_not_called()
 
 
 class TestComputePerformance:

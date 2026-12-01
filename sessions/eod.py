@@ -47,7 +47,7 @@ def get_today_session_id() -> Optional[str]:
 
 
 def get_today_trades(session_id: str) -> list[dict]:
-    """Fetch all closed positions for today's session."""
+    """Fetch all closed positions for the day's session, whenever their sale filled (argus#2223: a re-run settles a day whose sales came later)."""
     from core.db import get_client
     rows = (
         get_client()
@@ -55,7 +55,6 @@ def get_today_trades(session_id: str) -> list[dict]:
         .select("ticker,realized_pnl,entry_time,close_time,exit_reason,position_size")
         .eq("session_id", session_id)
         .eq("status", "closed")
-        .eq("close_date", settle_day().isoformat())
         .execute()
         .data
     )
@@ -80,72 +79,55 @@ def get_open_positions(session_id: str) -> list[dict]:
 
 def force_close_positions(session_id: str) -> int:
     """
-    Cancel open bracket orders, then market-close any remaining positions via Alpaca.
-    Updates c_positions with actual fill prices and realized P&L.
+    Cancel open orders, market-sell what is still held, then close the rows the broker shows as sold.
 
-    P&L source priority:
-      1. fill_price returned by close_position() poll (most accurate)
-      2. unrealized_pnl snapshot from Alpaca taken before cancellation (fallback
-         when close order hasn't filled yet — common when EOD runs at 3:55 PM)
-      3. 0.0 (last resort — signals the position needs manual reconciliation)
-
-    Returns count of positions force-closed.
+    A row whose sale has not filled stays open with no realized_pnl; a later run closes it from the
+    fill (core/exits.py, argus#2223). Returns the number of open positions there were to close.
     """
-    from core.alpaca import cancel_all_orders, close_all_strategy_positions, get_position_data
-    from core.db import get_client
+    from core.alpaca import cancel_all_orders, close_all_strategy_positions
+    from core.exits import settle_open_positions
 
     positions = get_open_positions(session_id)
     if not positions:
         return 0
 
-    # Snapshot unrealized P&L and current price before cancelling orders (prices still valid)
-    alpaca_pnl:   dict[str, float] = {}
-    alpaca_price: dict[str, float] = {}
-    for pos in positions:
-        data = get_position_data(pos["ticker"])
-        if data:
-            if data.get("unrealized_pnl") is not None:
-                alpaca_pnl[pos["ticker"]] = data["unrealized_pnl"]
-            if data.get("current_price") is not None:
-                alpaca_price[pos["ticker"]] = data["current_price"]
-
     cancel_all_orders()
-    closed = close_all_strategy_positions()
-    fills  = {r["ticker"]: r.get("fill_price") for r in closed}
-
-    today  = settle_day().isoformat()
-    now_   = datetime.utcnow().isoformat()
-    client = get_client()
-    for pos in positions:
-        try:
-            fill_price = fills.get(pos["ticker"])
-            if fill_price:
-                entry            = pos.get("entry_price") or 0.0
-                realized         = round((fill_price - float(entry)) * int(pos["shares"]), 2)
-                exit_price_store = fill_price
-                src              = "fill"
-            elif pos["ticker"] in alpaca_pnl:
-                realized         = alpaca_pnl[pos["ticker"]]
-                exit_price_store = alpaca_price.get(pos["ticker"])
-                src              = "alpaca_snapshot"
-            else:
-                realized         = 0.0
-                exit_price_store = None
-                src              = "unavailable"
-
-            client.table("c_positions").update({
-                "status":       "closed",
-                "exit_reason":  "eod_forced",
-                "exit_price":   exit_price_store,
-                "close_date":   today,
-                "close_time":   now_,
-                "realized_pnl": realized,
-            }).eq("id", pos["id"]).execute()
-            print(f"  [eod] {pos['ticker']} realized P&L: ${realized:+.2f} (source: {src})")
-        except Exception as e:
-            print(f"  [eod] {pos['ticker']} DB update failed: {e}")
-
+    close_all_strategy_positions()
+    settle_open_positions()
     return len(positions)
+
+
+def settle_earlier_positions() -> tuple[list[dict], list[dict]]:
+    """
+    Close positions from earlier days whose sales have filled since, and report those results now.
+
+    Each result carries the day the position was opened, so it lands on that day's work. The day's
+    own session signals are sent once none of its positions is still open.
+    Returns (closed now, still not sold). The second list is reported every day until it is empty.
+    """
+    from core.db import get_client
+    from core.exits import settle_open_positions
+    from evals.outcomes import push_outcome_signals, push_trade_outcomes
+
+    result = settle_open_positions(opened_before=settle_day())
+    settled, stuck = result["settled"], result["pending"]
+    if not settled:
+        return [], stuck
+    push_trade_outcomes(settled)
+    client = get_client()
+    for session_id in sorted({r["session_id"] for r in settled if r.get("session_id")}):
+        rows = (
+            client.table("c_positions")
+            .select("ticker,status,realized_pnl,entry_time,close_time,exit_reason,position_size")
+            .eq("session_id", session_id)
+            .execute()
+            .data
+        ) or []
+        if any(r.get("status") != "closed" for r in rows):
+            continue
+        total = round(sum(r.get("realized_pnl") or 0.0 for r in rows), 2)
+        push_outcome_signals(session_id, total, len(rows), trades=rows)
+    return settled, stuck
 
 
 def reconcile_positions(session_id: str) -> dict:
@@ -163,6 +145,7 @@ def reconcile_positions(session_id: str) -> dict:
     """
     from core.alpaca import get_bracket_status, get_order_fill
     from core.db import get_client
+    from core.exits import final_entry_qty
 
     positions = get_open_positions(session_id)
     if not positions:
@@ -193,9 +176,14 @@ def reconcile_positions(session_id: str) -> dict:
                     entry_updated += 1
                     print(f"  [reconcile] {pos['ticker']} entry_price {stored} → {actual}")
 
+            bought = final_entry_qty(status)
+            if bought and bought != int(pos.get("shares") or 0):
+                updates["shares"] = bought
+                print(f"  [reconcile] {pos['ticker']} entry bought {bought} of {pos.get('shares')} shares")
+
             if status["exit_filled"] and status["exit_price"]:
                 effective_entry = updates.get("entry_price") or float(pos.get("entry_price") or 0)
-                shares          = int(pos.get("shares") or 0)
+                shares          = int(updates.get("shares") or pos.get("shares") or 0)
                 realized        = round(
                     (status["exit_price"] - effective_entry) * shares, 2
                 ) if effective_entry and shares else 0.0
@@ -216,7 +204,7 @@ def reconcile_positions(session_id: str) -> dict:
             fill_price, exit_reason = get_order_fill(trail_order_id)
             if fill_price is not None:
                 effective_entry = updates.get("entry_price") or float(pos.get("entry_price") or 0)
-                shares          = int(pos.get("shares") or 0)
+                shares          = int(updates.get("shares") or pos.get("shares") or 0)
                 realized        = round(
                     (fill_price - effective_entry) * shares, 2
                 ) if effective_entry and shares else 0.0
@@ -353,6 +341,26 @@ def _opening_entry_report(trades: list[dict]) -> str:
         return f"\n\n(entry-basis report unavailable: {e})"
 
 
+def _stuck_line(stuck: list[dict]) -> str:
+    names = ", ".join(f"{r['ticker']} (opened {r.get('open_date')})" for r in stuck)
+    return f"STILL NOT SOLD from an earlier day, check the broker account: {names}"
+
+
+def _unsold_report(unsold: list[dict], earlier: list[dict], stuck: Optional[list[dict]] = None) -> str:
+    """What the day's total leaves out, and what earlier days have now added. '' when neither applies."""
+    lines = []
+    if stuck:
+        lines.append(_stuck_line(stuck))
+    if unsold:
+        lines.append(f"NOT SOLD YET (not in the total above): {', '.join(sorted(r['ticker'] for r in unsold))}")
+    if earlier:
+        total = sum(r.get("realized_pnl") or 0.0 for r in earlier)
+        lines.append(f"Sold since an earlier day (not in the total above): "
+                     + ", ".join(f"{r['ticker']} ${r.get('realized_pnl') or 0:+.2f} (opened {r.get('open_date')})" for r in earlier)
+                     + f"; together ${total:+.2f}")
+    return ("\n\n" + "\n".join(lines)) if lines else ""
+
+
 def _parse_args(argv: list[str]):
     import argparse
     ap = argparse.ArgumentParser(prog="eod.py", description="Strategy C end-of-day session.")
@@ -417,7 +425,7 @@ def _dry_run(session_id: str) -> None:
         missing = sorted(db_tickers - set(prev["would_close"]))
         if missing:
             print(f"[eod] Open rows the close would NOT touch: {', '.join(missing)} "
-                  f"(rows would still be marked closed).")
+                  f"(they stay open until the broker shows a sale).")
         try:
             market_open = alpaca._is_market_open()
         except Exception:
@@ -455,8 +463,19 @@ def main(argv: Optional[list[str]] = None) -> None:
               f"({market_day.reason or 'closed'}, via {market_day.source}). Exiting.")
         return
 
+    # argus#2223. Positions an earlier day could not sell before it ended. Independent of whether today has a session.
+    earlier: list[dict] = []
+    stuck: list[dict] = []
+    if not args.dry_run:
+        try:
+            earlier, stuck = settle_earlier_positions()
+        except Exception as e:
+            print(f"[eod] Could not settle earlier positions (continuing): {e}")
+
     session_id = get_today_session_id()
     if not session_id:
+        if stuck:
+            send_alert("Strategy C — Positions not sold", _stuck_line(stuck))
         print("[eod] No premarket session today. Exiting.")
         return
 
@@ -492,8 +511,13 @@ def main(argv: Optional[list[str]] = None) -> None:
         "forced_close",
         detail={"count": n_forced} if n_forced else {"status": "nothing_open"},
     )
+    unsold = get_open_positions(session_id) if n_forced else []
     if n_forced:
-        print(f"[eod] Force-closed {n_forced} position(s).")
+        print(f"[eod] Sell orders sent for {n_forced} position(s); {n_forced - len(unsold)} sold.")
+    if unsold:
+        names = sorted(r["ticker"] for r in unsold)
+        tracer.log_decision("orchestrator", "positions_not_sold", detail={"count": len(names), "tickers": names})
+        print(f"[eod] NOT SOLD YET: {', '.join(names)}. No profit or loss is recorded for these until the sale fills.")
 
     # Daily performance
     trades = get_today_trades(session_id)
@@ -539,10 +563,14 @@ def main(argv: Optional[list[str]] = None) -> None:
     # from the agents' own trace payloads, i.e. from an estimate rather than from what settled.
     # Runs on every EOD including a zero-trade day, where "no drawdown, within limits" is a real
     # result and not an absence of one.
-    signals_ok = push_outcome_signals(
-        session_id, perf.realized_pnl, perf.trades_total, trades=today_trades,
-    )
-    tracer.log_decision("orchestrator", "outcome_signals_pushed", detail={"accepted": signals_ok})
+    # argus#2223: with a position still unsold the day has no result yet. Sending the sold part as the day's total would report a figure that is not the day's.
+    if unsold:
+        tracer.log_decision("orchestrator", "outcome_signals_held", detail={"unsold": len(unsold)})
+    else:
+        signals_ok = push_outcome_signals(
+            session_id, perf.realized_pnl, perf.trades_total, trades=today_trades,
+        )
+        tracer.log_decision("orchestrator", "outcome_signals_pushed", detail={"accepted": signals_ok})
 
     # Principal protection check
     # check_protection_status() records its own event internally when a tier fires,
@@ -604,7 +632,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         f"({pnl_sign}${perf.realized_pnl:.2f})"
     )
     send_alert(subject, build_daily_summary(perf, trades, learnings) + _opening_entry_report(trades)
-               + "\n\n" + holdings_text)
+               + _unsold_report(unsold, earlier, stuck) + "\n\n" + holdings_text)
 
     # Finalize session
     pnl_sign = "+" if perf.realized_pnl >= 0 else ""

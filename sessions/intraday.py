@@ -180,6 +180,13 @@ def _entry_summary(verdicts: dict, approved: list, outcomes: dict, count: int) -
     return head + tail
 
 
+def _entry_cutoff(day: date) -> time:
+    """No new entries from here on: the usual cutoff, or an hour before the close on a day that ends early."""
+    from core import market_calendar
+    close = market_calendar.close_time(day)
+    return min(_ENTRY_CLOSE, time(close.hour - 1, close.minute))
+
+
 def get_premarket_session_id() -> Optional[str]:
     """Return today's premarket session_id from the agent's own run record, or None."""
     from core import run_state
@@ -287,9 +294,10 @@ def _sync_positions(session_id: str, trail_pct: float) -> None:
     """
     from core.alpaca import (
         get_open_alpaca_tickers, get_position_data, get_order_fill, get_bracket_status,
-        submit_trailing_stop, _cancel_bracket_stop_leg, _dclient,
+        submit_trailing_stop, _cancel_bracket_stop_leg,
     )
     from core.db import get_client
+    from core.exits import final_entry_qty, settle_open_positions
     db = get_client()
 
     rows = (
@@ -325,6 +333,9 @@ def _sync_positions(session_id: str, trail_pct: float) -> None:
                     actual_entry = bracket["entry_price"]
                     if abs(actual_entry - float(pos.get("entry_price") or 0)) > 0.001:
                         update["entry_price"] = actual_entry
+                    bought = final_entry_qty(bracket)
+                    if bought and bought != shares:
+                        update["shares"] = shares = bought
                     _cancel_bracket_stop_leg(order_id)
                     _time.sleep(3)  # wait for Alpaca to release bracket leg qty
                     new_trail_id = None
@@ -387,22 +398,21 @@ def _sync_positions(session_id: str, trail_pct: float) -> None:
                     if "error" in bracket:
                         print(f"  [intraday] {ticker} bracket status error — skipping unfill check: {bracket['error']}")
                         continue
-                # Entry was filled but position is gone with no fill record — use last trade price
-                exit_reason = "external_close"
-                try:
-                    from alpaca.data.requests import StockLatestTradeRequest
-                    trade = _dclient().get_stock_latest_trade(
-                        StockLatestTradeRequest(symbol_or_symbols=[ticker])
-                    )
-                    fill_price = float(trade[ticker].price)
-                except Exception:
-                    fill_price = float(pos.get("entry_price") or 0)
+                # Entry filled and the broker no longer holds it, but neither exit order shows the sale. Close it only from a recorded sale
+                # (argus#2223); the last traded price is not what we sold at.
+                settle_open_positions(tickers={ticker})
+                continue
 
+            if order_id:
+                bought = final_entry_qty(get_bracket_status(order_id))
+                if bought:
+                    shares = bought
             entry    = float(pos.get("entry_price") or 0)
             realized = round((fill_price - entry) * shares, 2)
             now_     = datetime.utcnow().isoformat()
             db.table("c_positions").update({
                 "status":       "closed",
+                "shares":       shares,
                 "exit_reason":  exit_reason or "unknown",
                 "exit_price":   fill_price,
                 "close_date":   date.today().isoformat(),
@@ -806,7 +816,7 @@ def main() -> None:
             print(f"[intraday] Entry scan too recent ({elapsed_mins:.0f}m ago, min {min_interval}m). Skipping.")
             return
 
-    if now_t >= _ENTRY_CLOSE:
+    if now_t >= _entry_cutoff(now_et.date()):
         print(f"[intraday] Past entry window. No new entries.")
         return
 

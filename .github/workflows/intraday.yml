@@ -11,7 +11,7 @@ jobs:
   watchdog:
     name: Position sync
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10  # an early-close sell polls each position for its fill (argus#2223)
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
       OPENING_ENTRY_ENABLED: "false"  # entry redesign OFF, rolled back 2026-07-14 (set "true" to re-enable)

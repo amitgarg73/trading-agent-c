@@ -49,7 +49,7 @@ class TestDefaultPathUnchanged:
         get_today_trades(_SID)
         get_open_positions(_SID)
         eq_calls = [c.args for c in q.eq.call_args_list]
-        assert ("close_date", "2026-10-06") in eq_calls
+        assert not [c for c in eq_calls if c[0] == "close_date"]   # the session names the day; a sale may fill later (argus#2223)
         assert ("open_date", "2026-10-06") in eq_calls
 
     def test_blank_env_var_means_default(self):
@@ -64,7 +64,7 @@ class TestExplicitDate:
         get_today_trades(_SID)
         get_open_positions(_SID)
         eq_calls = [c.args for c in q.eq.call_args_list]
-        assert ("close_date", "2026-10-05") in eq_calls
+        assert ("session_id", _SID) in eq_calls
         assert ("open_date", "2026-10-05") in eq_calls
         with patch("core.run_state.today_premarket_run_id", return_value="x") as m:
             get_today_session_id()
