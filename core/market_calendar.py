@@ -27,12 +27,12 @@ trading day. The static list is a tripwire as well as a fallback: tests fail onc
 is past its last covered year, so it gets extended before it silently stops covering anything.
 
 Early closes (13:00 ET on the day after Thanksgiving, Christmas Eve and some 3 July sessions) are
-NOT modelled here: those days are open, and this module answers only open or closed.
+open days. close_time() says when they end, so positions can be sold before the bell (argus#2223).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, time
 from typing import Optional
 
 # NYSE full-day closures. Source: NYSE holiday calendar. Observed dates, not nominal ones: Independence
@@ -64,6 +64,11 @@ NYSE_HOLIDAYS: dict[date, str] = {
 
 STATIC_COVERED_YEARS = frozenset({2026, 2027})
 
+REGULAR_CLOSE = time(16, 0)
+EARLY_CLOSE = time(13, 0)
+# NYSE 1:00 pm ET closes, used when the calendar API cannot be read.
+NYSE_EARLY_CLOSES = frozenset({date(2026, 11, 27), date(2026, 12, 24), date(2027, 11, 26)})
+
 
 @dataclass(frozen=True)
 class MarketDay:
@@ -93,6 +98,24 @@ def _static_answer(d: date, api_error: str) -> MarketDay:
     if d in NYSE_HOLIDAYS:
         return MarketDay(d, False, "static", NYSE_HOLIDAYS[d])
     return MarketDay(d, True, "static", f"calendar API failed ({api_error}); static list says open")
+
+
+_close_cache: dict[date, time] = {}
+
+
+def close_time(d: date) -> time:
+    """When the session on `d` ends (ET). Never raises: Alpaca's calendar first, the static early-close list when that cannot be read."""
+    if d in _close_cache:
+        return _close_cache[d]
+    try:
+        from core.alpaca import get_session_close
+        close = get_session_close(d)
+    except Exception:
+        close = None
+    if not isinstance(close, time):
+        return EARLY_CLOSE if d in NYSE_EARLY_CLOSES else REGULAR_CLOSE
+    _close_cache[d] = close
+    return close
 
 
 def check_market_day(d: date) -> MarketDay:

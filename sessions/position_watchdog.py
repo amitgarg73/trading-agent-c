@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 import pytz
 
@@ -15,6 +15,19 @@ from sessions.intraday import (
 )
 
 _ET = pytz.timezone("America/New_York")
+
+
+_EARLY_CLOSE_LEAD = timedelta(minutes=20)
+
+
+def _early_close_due(now_et: datetime) -> bool:
+    """True in the last 20 minutes of a session that ends before 4:00 pm."""
+    from core import market_calendar
+    close = market_calendar.close_time(now_et.date())
+    if close >= market_calendar.REGULAR_CLOSE:
+        return False
+    end = datetime.combine(now_et.date(), close)
+    return end - _EARLY_CLOSE_LEAD <= now_et.replace(tzinfo=None) < end
 
 
 def _execute_pending_trades(premarket_session_id: str, trail_pct: float) -> None:
@@ -145,6 +158,16 @@ def _poll() -> None:
 
     if not (_POLL_START <= now_t <= _POLL_END):
         print(f"[watchdog] Outside poll window ({now_t}). Exiting.")
+        return
+
+    # argus#2223: on a 1:00 pm close, end of day (3:55 pm) is too late to sell. This job runs every 15 minutes, so one run falls inside the window.
+    # Above the protection check: selling what we hold must happen even when new trading is suspended.
+    if _early_close_due(now_et):
+        premarket_session_id = get_premarket_session_id()
+        if premarket_session_id:
+            from sessions.eod import force_close_positions
+            n = force_close_positions(premarket_session_id)
+            print(f"[watchdog] Early close today: sell orders sent for {n} position(s).")
         return
 
     protection = check_protection_status()

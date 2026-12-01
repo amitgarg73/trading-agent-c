@@ -650,60 +650,20 @@ class TestSyncPositions:
             _sync_positions(_SESSION_ID, 0.008)
         assert updated.get("exit_reason") != "external_close"
 
-    def test_external_close_uses_last_trade_price(self, mock_supabase):
-        """When entry filled but position gone with no fill record, close at last trade price."""
-        pos = {**self._OPEN_POS, "trail_order_id": None}
-        updated = {}
-
-        def capture_update(data):
-            updated.update(data)
-            q = make_query([])
-            q.eq = lambda *a, **k: q
-            return q
-
-        q = make_query([pos])
-        q.update.side_effect = capture_update
+    def test_gone_with_no_fill_record_is_never_priced_from_the_last_trade(self, mock_supabase):
+        """argus#2223: the broker no longer holds it but neither exit order shows a sale. Only a recorded sale may close it."""
+        q = make_query([{**self._OPEN_POS, "trail_order_id": None}])
         mock_supabase.table.return_value = q
-
-        trade_mock = MagicMock()
-        trade_mock.price = 188.0
-
         with patch("core.alpaca.get_open_alpaca_tickers", return_value=set()), \
              patch("core.alpaca.get_order_fill", return_value=(None, None)), \
              patch("core.alpaca.get_bracket_status", return_value={"entry_filled": True}), \
-             patch("core.alpaca._dclient") as mock_dc:
-            mock_dc.return_value.get_stock_latest_trade.return_value = {"AAPL": trade_mock}
+             patch("core.alpaca._dclient") as last_trade, \
+             patch("core.exits.settle_open_positions", return_value={"settled": [], "pending": []}) as settle:
             from sessions.intraday import _sync_positions
             _sync_positions(_SESSION_ID, 0.008)
-        assert updated.get("status") == "closed"
-        assert updated.get("exit_reason") == "external_close"
-        assert updated.get("exit_price") == pytest.approx(188.0)
-        assert updated.get("realized_pnl") == pytest.approx((188.0 - 185.0) * 10)
-
-    def test_external_close_falls_back_to_entry_price_on_data_failure(self, mock_supabase):
-        """When last trade fetch fails, falls back to entry_price so the row is still closed."""
-        pos = {**self._OPEN_POS, "trail_order_id": None}
-        updated = {}
-
-        def capture_update(data):
-            updated.update(data)
-            q = make_query([])
-            q.eq = lambda *a, **k: q
-            return q
-
-        q = make_query([pos])
-        q.update.side_effect = capture_update
-        mock_supabase.table.return_value = q
-
-        with patch("core.alpaca.get_open_alpaca_tickers", return_value=set()), \
-             patch("core.alpaca.get_order_fill", return_value=(None, None)), \
-             patch("core.alpaca.get_bracket_status", return_value={"entry_filled": True}), \
-             patch("core.alpaca._dclient", side_effect=Exception("rate limit")):
-            from sessions.intraday import _sync_positions
-            _sync_positions(_SESSION_ID, 0.008)
-        assert updated.get("status") == "closed"
-        assert updated.get("exit_reason") == "external_close"
-        assert updated.get("realized_pnl") == pytest.approx(0.0)  # entry_price == exit_price
+        settle.assert_called_once_with(tickers={"AAPL"})
+        last_trade.assert_not_called()
+        q.update.assert_not_called()
 
     def test_no_rows_returns_early(self, mock_supabase):
         mock_supabase.table.return_value = make_query([])
