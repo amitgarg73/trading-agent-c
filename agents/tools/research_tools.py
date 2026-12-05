@@ -4,6 +4,18 @@ from datetime import date, timedelta
 from typing import Any
 
 
+def _relative_strength(open_price: float, price: float, spy_open: float, spy_price: float) -> float | None:
+    """The stock's percent move since the open minus SPY's, in percentage points, capped at 20 either way.
+
+    ⛔ A DIFFERENCE, NEVER A RATIO (argus#2269). The ratio read a stock falling twice as far as a falling market as +2.0, "strong".
+    One definition with core.alpaca.batch_get_intraday_signals, so the screen and the research tool cannot disagree.
+    """
+    if not open_price or not spy_open:
+        return None
+    rs = (price - open_price) / open_price * 100 - (spy_price - spy_open) / spy_open * 100
+    return round(max(-20.0, min(20.0, rs)), 2)
+
+
 def _is_premarket() -> bool:
     """True before 9:25 AM ET — intraday bar data is not yet available."""
     import pytz
@@ -209,12 +221,7 @@ def get_ticker_market_data(ticker: str) -> dict[str, Any]:
 
                 rs_vs_spy = None
                 if spy_bars:
-                    spy_o, spy_c = float(spy_bars[0].open), float(spy_bars[-1].close)
-                    if spy_o and spy_c != spy_o:
-                        spy_chg   = (spy_c - spy_o) / spy_o
-                        stock_chg = (curr - open_) / open_ if open_ else 0.0
-                        rs_raw = stock_chg / spy_chg if spy_chg != 0 else None
-                        rs_vs_spy = round(max(-20.0, min(20.0, rs_raw)), 2) if rs_raw is not None else None
+                    rs_vs_spy = _relative_strength(open_, curr, float(spy_bars[0].open), float(spy_bars[-1].close))
 
                 orb_pct = None
                 if len(stock_bars) >= 30:
@@ -411,12 +418,7 @@ def get_intraday_signals(ticker: str) -> dict[str, Any]:
 
         rs_vs_spy: float | None = None
         if spy_bars:
-            spy_open = float(spy_bars[0].open)
-            spy_curr = float(spy_bars[-1].close)
-            if spy_open and spy_curr != spy_open:
-                spy_chg   = (spy_curr - spy_open) / spy_open
-                stock_chg = (curr_price - open_price) / open_price if open_price else 0.0
-                rs_vs_spy = round(stock_chg / spy_chg, 2) if spy_chg != 0 else None
+            rs_vs_spy = _relative_strength(open_price, curr_price, float(spy_bars[0].open), float(spy_bars[-1].close))
 
         return {
             "above_vwap":       above_vwap,

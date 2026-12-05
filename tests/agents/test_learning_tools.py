@@ -165,7 +165,27 @@ class TestWriteLearning:
 
 # ── adjust_param ───────────────────────────────────────────────────────────────
 
+def _may_change():
+    return patch("core.agent_config.get_config", lambda key, default=None: True if key == "learner_may_change_params" else default)
+
+
 class TestAdjustParam:
+    def test_by_default_it_records_a_recommendation_and_changes_nothing(self, mock_supabase):
+        """argus#2270: the learner acted on readings the record did not support."""
+        with patch("core.agent_config.get_config", lambda key, default=None: default), \
+             patch("core.params.adjust_param") as change, \
+             patch("agents.tools.learning_tools.write_learning", return_value={"status": "written"}) as write:
+            result = adjust_param("trail_pct", 0.03, "reason")
+        assert result["status"] == "recommendation_only" and result["recorded"] is True
+        change.assert_not_called()
+        assert "not applied" in write.call_args.kwargs["finding"]
+
+    def test_an_unreadable_config_changes_nothing(self, mock_supabase):
+        with patch("core.agent_config.get_config", side_effect=Exception("db down")), patch("core.params.adjust_param") as change:
+            result = adjust_param("trail_pct", 0.03, "reason")
+        assert "error" in result
+        change.assert_not_called()
+
     def test_returns_applied_on_success(self, mock_supabase):
         query = make_query([
             {"param_key": "strategy_min_score", "param_value": 4,
@@ -174,7 +194,8 @@ class TestAdjustParam:
         ])
         mock_supabase.table.return_value = query
 
-        result = adjust_param("strategy_min_score", 5.0, "win rate improved")
+        with _may_change():
+            result = adjust_param("strategy_min_score", 5.0, "win rate improved")
         assert result["status"] == "applied"
         assert result["new_value"] == 5.0
 
@@ -186,7 +207,8 @@ class TestAdjustParam:
         ])
         mock_supabase.table.return_value = query
 
-        result = adjust_param("strategy_min_score", 15.0, "test")
+        with _may_change():
+            result = adjust_param("strategy_min_score", 15.0, "test")
         assert result["status"] == "rejected"
         assert result["rejection_reason"] == "out_of_bounds"
 

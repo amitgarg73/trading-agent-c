@@ -171,12 +171,19 @@ class TestGetIntradaySignals:
             result = get_intraday_signals("AAPL")
         assert result["today_pct_change"] == pytest.approx(2.0, rel=1e-2)
 
-    def test_rs_vs_spy_is_none_when_spy_flat(self):
+    def test_a_stock_falling_further_than_a_falling_market_reads_weak(self):
+        """argus#2269: the old ratio read this as +2.0, "strong"."""
+        stock, spy = [100.0] * 30 + [98.0] * 30, [400.0] * 30 + [396.0] * 30
+        with _MARKET_SESSION, patch("core.alpaca._dclient", _alpaca_dclient(self._bars_map(stock, spy))):
+            result = get_intraday_signals("AAPL")
+        assert result["rs_vs_spy"] == pytest.approx(-1.0, abs=0.01)
+
+    def test_rs_vs_spy_is_the_stocks_own_move_when_spy_flat(self):
         closes = [100.0] * 60
         spy_c  = [400.0] * 60
         with _MARKET_SESSION, patch("core.alpaca._dclient", _alpaca_dclient(self._bars_map(closes, spy_c))):
             result = get_intraday_signals("AAPL")
-        assert result["rs_vs_spy"] is None
+        assert result["rs_vs_spy"] == 0.0
 
     def test_returns_error_when_no_bars(self):
         with _MARKET_SESSION, patch("core.alpaca._dclient", _alpaca_dclient({"AAPL": [], "SPY": []})):

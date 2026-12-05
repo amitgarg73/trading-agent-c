@@ -48,7 +48,7 @@ def _use_opg_orders() -> bool:
 
 def _execute_trades(trades: list[dict], session_id: str, trail_pct: float, max_entry_premium: float = 0.0, tracer=None) -> None:
     """Submit bracket orders to Alpaca and write confirmed positions to c_positions."""
-    from core.alpaca import submit_bracket_order, submit_trailing_stop
+    from core.alpaca import submit_bracket_order
     from core.db import get_client
     today  = date.today().isoformat()
     now_   = datetime.utcnow().isoformat()
@@ -79,7 +79,8 @@ def _execute_trades(trades: list[dict], session_id: str, trail_pct: float, max_e
 
         trail_order_id = None
         if fill_price is not None:
-            trail_order_id = submit_trailing_stop(trade["ticker"], shares, trail_pct)
+            from core.exits import protect_entry
+            shares, trail_order_id = protect_entry(order_id, trade["ticker"], shares, trail_pct)   # argus#2271
 
         client.table("c_positions").insert({
             "session_id":      session_id,

@@ -167,8 +167,27 @@ def adjust_param(
     """
     Adjust a strategy parameter via core.params.adjust_param.
     Returns AdjustResult as a dict.
+
+    ⛔ OFF UNLESS A PERSON SWITCHES IT ON (argus#2270). The learner acted on readings the record did not support, so by default its change is
+    written down as a recommendation and no setting moves. c_agent_config `learner_may_change_params` = true restores the old behaviour.
     """
     try:
+        from core.agent_config import get_config
+        if get_config("learner_may_change_params", False) is not True:
+            written = write_learning(
+                learning_type="observation",
+                dimension="parameter",
+                finding=f"RECOMMENDATION ONLY, not applied: set {param_name} to {new_value}. {reason}",
+                param_adjusted=param_name,
+                new_value=new_value,
+                session_id=session_id,
+            )
+            return {
+                "status":           "recommendation_only",
+                "rejection_reason": "the learner may not change settings; recorded for a person to decide",
+                "recorded":         written.get("status") == "written",
+                "new_value":        new_value,
+            }
         from core.params import adjust_param as _adjust
         result = _adjust(param_name, new_value, reason=reason, updated_by=f"learning_agent:{session_id or 'unknown'}")
         return {

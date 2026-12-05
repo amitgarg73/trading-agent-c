@@ -58,15 +58,18 @@ POSITION HISTORY RULE:
 If trade_count < 5, the win_rate is too small a sample to be meaningful. Ignore it entirely.
 Only factor win_rate into your decision when trade_count >= 5.
 
+RELATIVE STRENGTH:
+rs_vs_spy is the stock's percent move since the open minus SPY's, in percentage points. Positive means the stock is doing better than the market, negative means worse.
+
 CONFIDENCE RULES:
-- HIGH:   score >= 7, above_vwap true, rs_vs_spy >= 1.5, today_pct_change <= 2
+- HIGH:   score >= 7, above_vwap true, rs_vs_spy >= 1.0, today_pct_change <= 2
   (pre-market: score >= 7, premarket_change_pct > 0.5, conviction HIGH or MODERATE)
-- MEDIUM: score 5-6, above_vwap with rs_vs_spy >= 0.8, today_pct_change <= 4
+- MEDIUM: score 5-6, above_vwap with rs_vs_spy >= 0.9, today_pct_change <= 4
   (pre-market: score 6-7, positive premarket_change,
    conviction MODERATE or higher,
-   OR conviction LOW with above_vwap true AND rs_vs_spy >= 1.0)
+   OR conviction LOW with above_vwap true AND rs_vs_spy >= 0.95)
 - LOW:    score 5-6, mixed signals, or today_pct_change 2-4
-  conviction LOW is acceptable at LOW confidence if above_vwap true OR rs_vs_spy >= 0.8
+  conviction LOW is acceptable at LOW confidence if above_vwap true OR rs_vs_spy >= 0.9
 - Skip if nothing reaches LOW.
 
 On CAUTION days (passed in context): require score >= 7 and above_vwap true.
@@ -280,12 +283,34 @@ def _compute_composite_score(
     return score
 
 
+_RECORD_CANDIDATES = 25   # argus#2272: how many ranked names are written down, bought or not; candidates_total says how many there were
+
+
+def _record_screen(tracer: TraceLogger, screen: dict, selected: list[dict], params: StrategyParams) -> None:
+    """What was known when the names were chosen (argus#2272). Recording only: no decision reads it, and no failure here reaches the scan."""
+    try:
+        tracer.entry_scores = {s["ticker"]: int(s["baseline_score"]) for s in selected if s.get("baseline_score") is not None}
+        from core.alpaca import get_market_move_since_open
+        move = get_market_move_since_open()
+        tracer.log_record("research", "intraday_screen", {
+            **screen,
+            "market_since_open_pct": move,
+            # argus#2273, on paper only: what a "stand back when the market is down 0.3% or more" rule would have said. Nothing acts on it.
+            "would_skip_market_down_rule": None if move is None else move <= -0.3,
+            "settings": {"trail_pct": params.trail_pct, "min_score": params.strategy_min_score,
+                         "max_positions": params.max_positions, "max_entry_premium": params.max_entry_premium},
+        })
+    except Exception as e:
+        print(f"  [research] screen not recorded: {e}")
+
+
 def _screen_candidates(
     market_report: dict,
     sector_data: list[dict],
     rejected_tickers: list[str],
     min_score: int = 5,
     is_intraday: bool = False,
+    record: Optional[dict] = None,
 ) -> list[dict]:
     """
     Select up to _MAX_CANDIDATES tickers to investigate.
@@ -396,6 +421,9 @@ def _screen_candidates(
         })
 
     scored.sort(key=lambda x: (x["score"], x["premarket_change_pct"]), reverse=True)
+    if record is not None:
+        record["candidates"] = [dict(c, rank=i + 1, investigated=i < _MAX_CANDIDATES) for i, c in enumerate(scored[:_RECORD_CANDIDATES])]
+        record["candidates_total"] = len(scored)
     return scored[:_MAX_CANDIDATES]
 
 
@@ -458,11 +486,14 @@ def run_research_agent(
         except Exception:
             sector_data = []
 
+        screen: dict = {}
         selected = _screen_candidates(
             market_report, sector_data, rejected_tickers,
             min_score=params.strategy_min_score,
             is_intraday=True,
+            record=screen,
         )
+        _record_screen(tracer, screen, selected, params)
         if not selected:
             tracer.log_decision("research", "no_candidates_after_screen")
             return {"proposals": [], "skipped": [], "summary": "No candidates passed screening."}

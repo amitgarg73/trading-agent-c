@@ -12,6 +12,7 @@ Sales are shared out first in, first out across every row for the ticker, includ
 """
 from __future__ import annotations
 
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterable, Optional
 
@@ -35,6 +36,42 @@ def final_entry_qty(bracket: dict) -> Optional[int]:
     if qty is None or bracket.get("order_status") not in _DONE_STATES:
         return None
     return int(round(float(qty)))
+
+
+def protect_entry(order_id: str, ticker: str, ordered: int, trail_pct: float, attempts: int = 3) -> tuple[int, Optional[str]]:
+    """(shares to record, stop order id or None) for an entry that has just filled. Retries a refused stop twice."""
+    from core.alpaca import submit_trailing_stop
+    bought = wait_for_entry_qty(order_id)
+    shares = bought if bought else ordered
+    for attempt in range(attempts if bought else 1):
+        stop_id = submit_trailing_stop(ticker, shares, trail_pct)
+        if stop_id:
+            return shares, stop_id
+        if bought and attempt < attempts - 1:
+            time.sleep(3)
+    print(f"  [exits] {ticker}: no stop placed yet, the next position check will try again")
+    return shares, None
+
+
+def wait_for_entry_qty(order_id: str, tries: int = 5, pause: float = 2.0) -> Optional[int]:
+    """Shares the entry order bought, asked a few times just after it was placed (argus#2271). None when it cannot be known yet; never raises.
+
+    A partly filled bracket is cancelled when its legs are, a moment later. Without waiting for that, the stop was left to the next
+    15 minute check. When None, the caller carries on as before and that check places the stop.
+    """
+    from core.alpaca import get_bracket_status
+    for attempt in range(tries):
+        try:
+            bracket = get_bracket_status(order_id)
+            if "error" not in bracket:
+                qty = final_entry_qty(bracket)
+                if qty is not None:
+                    return qty
+        except Exception as e:
+            print(f"  [exits] entry quantity read failed for {order_id}: {e}")
+        if attempt < tries - 1:
+            time.sleep(pause)
+    return None
 
 
 def _parse(ts) -> Optional[datetime]:

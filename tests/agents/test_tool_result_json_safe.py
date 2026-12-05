@@ -9,6 +9,7 @@ already run. The line is from June; no model call had reached it with a date unt
 5 Oct settle_day() change nor the context manifest touched this path.
 """
 import json
+from unittest.mock import patch
 from datetime import date
 
 import pytest
@@ -54,7 +55,8 @@ def test_adjust_param_return_is_json_safe(mock_supabase, cooldown):
         {"param_key": "strategy_min_score", "param_value": 4, "min_bound": 3, "max_bound": 9,
          "cooldown_until": cooldown, "default_value": 5, "cooldown_days": 3, "previous_value": None}
     ])
-    applied_or_cooling = adjust_param("strategy_min_score", 5.0, "r")
+    with patch("core.agent_config.get_config", lambda key, default=None: True):
+        applied_or_cooling = adjust_param("strategy_min_score", 5.0, "r")
     assert applied_or_cooling["status"] in ("applied", "rejected")
     json.dumps(applied_or_cooling)  # no default=: the tool's own return must already be JSON
     assert isinstance(applied_or_cooling["cooldown_until"], (str, type(None)))

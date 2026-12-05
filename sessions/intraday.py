@@ -572,9 +572,11 @@ def _place_intraday_trades(
             print(f"  [intraday] {p['ticker']} order rejected or staleness gate fired — skipping")
             continue
 
+        ordered = shares
         trail_order_id = None
         if fill_price is not None:
-            trail_order_id = submit_trailing_stop(p["ticker"], shares, trail_pct)
+            from core.exits import protect_entry
+            shares, trail_order_id = protect_entry(order_id, p["ticker"], shares, trail_pct)   # argus#2271: the shares bought, not ordered
 
         # ⛔ SAY WHAT THIS ENTRY IS EXPECTED TO EARN, AT THE MOMENT IT IS BOUGHT (argus#602).
         #
@@ -597,6 +599,8 @@ def _place_intraday_trades(
                 "target_price":     p["target_price"],
                 "stop_loss":        p["stop_loss"],
                 "shares":           shares,
+                "ordered_shares":   ordered,                    # argus#2272: recorded, read by nothing in the trade path
+                "stop_order":       trail_order_id is not None,
             }
             if claim["max_loss"] > 0:
                 claim["reward_risk"] = round(claim["estimated_profit"] / claim["max_loss"], 2)
@@ -666,6 +670,7 @@ def _place_intraday_trades(
             "open_date":       today,
             "entry_time":      now_,
             "entry_context":   "intraday",
+            "score_at_entry":  (getattr(tracer, "entry_scores", None) or {}).get(p["ticker"]) if tracer else None,   # argus#2272
             "alpaca_order_id": order_id,
             "trail_order_id":  trail_order_id,
         }).execute()

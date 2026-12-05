@@ -736,6 +736,26 @@ def get_sector_etf_changes(etf_symbols: list[str]) -> dict[str, float]:
         return {}
 
 
+def get_market_move_since_open() -> Optional[float]:
+    """SPY's percent move since today's open, for the record only (argus#2272). None when it cannot be read."""
+    try:
+        from alpaca.data.requests import StockBarsRequest
+        from alpaca.data.timeframe import TimeFrame
+        now_et = datetime.now(pytz.timezone("America/New_York"))
+        market_open = now_et.replace(hour=9, minute=30, second=0, microsecond=0)
+        if now_et <= market_open:
+            return None
+        bars = _dclient().get_stock_bars(StockBarsRequest(
+            symbol_or_symbols=["SPY"], timeframe=TimeFrame.Minute, start=market_open.astimezone(timezone.utc), feed="iex",
+        )).data.get("SPY", [])
+        if not bars or not float(bars[0].open):
+            return None
+        return round((float(bars[-1].close) - float(bars[0].open)) / float(bars[0].open) * 100, 3)
+    except Exception as e:
+        print(f"  [alpaca] market move not read: {e}")
+        return None
+
+
 def batch_get_intraday_signals(tickers: list[str]) -> dict[str, dict]:
     """
     Batch-fetch first-session intraday signals for a list of tickers.
