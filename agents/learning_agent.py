@@ -45,6 +45,8 @@ Your job:
    - Not in cooldown
    - New value within [min_bound, max_bound]
    - At most 2 adjustments per day
+   An adjustment may come back as "recommendation_only": the setting did not change and a person will decide. Report it as a
+   recommendation, never as a change that was made.
    - No false positive for this parameter in last 30 days
 4. Recommend new goals with recommend_goal only if a persistent winning
    pattern spans 5+ sessions. At most 1 recommendation per day.

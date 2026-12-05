@@ -12,6 +12,7 @@ _DEFAULTS: dict[str, Any] = {
     "intraday_max_new_positions": 2,
     "intraday_entry_window_end":  "13:00",
     "enable_learning_agent":      True,
+    "learner_may_change_params":  False,   # argus#2270: the learner recommends; a person changes settings
     "enable_news_analyst":        True,
     "auto_approve_goal_recs":     False,
     "phase":                      "simulation",
