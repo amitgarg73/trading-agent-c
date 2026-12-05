@@ -423,6 +423,14 @@ class TraceLogger:
         sc = span.get_span_context()
         return format(sc.span_id, "016x") if sc else None
 
+    def log_record(self, agent: str, name: str, data: dict) -> str:
+        """A note of what the code knew, as a tool_call step (argus#2272). It is NOT counted as something the agent was given, so it never
+        enters a context manifest: no model read it."""
+        return self._write({
+            "step_type": "tool_call", "agent": agent, "tool_name": name, "tool_input": {"record_only": True},
+            "tool_output": data, "entity_id": None, "latency_ms": 0, "model": None, "outcome": None,
+        })
+
     def log_tool_call(
         self,
         agent: str,

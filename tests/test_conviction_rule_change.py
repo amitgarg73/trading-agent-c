@@ -42,11 +42,11 @@ def _confidence_rule(
                 return "MEDIUM"
             if (conviction == "LOW"
                     and above_vwap is True
-                    and (rs_vs_spy or 0) >= 1.0):
+                    and (rs_vs_spy or 0) >= 0.95):
                 return "MEDIUM"
 
         # LOW: score 5-6, conviction LOW acceptable if VWAP or RS confirms
-        if score >= 5 and (above_vwap or (rs_vs_spy or 0) >= 0.8):
+        if score >= 5 and (above_vwap or (rs_vs_spy or 0) >= 0.9):
             return "LOW"
 
         return "SKIP"
@@ -55,14 +55,14 @@ def _confidence_rule(
         # Intraday HIGH
         if (score >= 7
                 and above_vwap is True
-                and (rs_vs_spy or 0) >= 1.5
+                and (rs_vs_spy or 0) >= 1.0
                 and today_pct_change <= 2):
             return "HIGH"
 
         # Intraday MEDIUM
         if (score >= 5
                 and above_vwap is True
-                and (rs_vs_spy or 0) >= 0.8
+                and (rs_vs_spy or 0) >= 0.9
                 and today_pct_change <= 4):
             return "MEDIUM"
 
@@ -89,7 +89,7 @@ class TestConvictionRelaxation:
     def test_conviction_low_vwap_false_still_skip(self):
         """conviction=LOW + above_vwap=False should still SKIP — no price confirmation."""
         result = _confidence_rule(
-            score=6, above_vwap=False, rs_vs_spy=0.5,
+            score=6, above_vwap=False, rs_vs_spy=0.2,
             today_pct_change=0.3, premarket_change_pct=2.0,
             conviction="LOW", is_premarket=True,
         )
@@ -98,7 +98,7 @@ class TestConvictionRelaxation:
     def test_conviction_low_rs_below_threshold_not_medium(self):
         """conviction=LOW + rs < 1.0 → cannot reach MEDIUM (RS too weak for confirmation)."""
         result = _confidence_rule(
-            score=6, above_vwap=True, rs_vs_spy=0.5,
+            score=6, above_vwap=True, rs_vs_spy=0.2,
             today_pct_change=0.3, premarket_change_pct=2.0,
             conviction="LOW", is_premarket=True,
         )
