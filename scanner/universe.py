@@ -3,7 +3,8 @@ from __future__ import annotations
 # Curated universe of S&P 500 stocks for Strategy C.
 # Criteria: avg volume > 2M, clear sector classification.
 # No price cap — positions are dollar-sized, share price is irrelevant.
-# Reviewed 2026-06-17.
+# Reviewed 2026-12-05 (argus#2284): 14 swapped for 14. Out: names typically moving under 2% a day (V MA PG KO COST LIN APD PLD NEE DUK) and
+# names trading under $300m a day or under the $10 floor (LYFT PRU ALB SNAP). In: liquid S&P 500 names moving 2% to 8% a day.
 
 UNIVERSE: list[tuple[str, str]] = [
     # Technology — semis, software, hardware
@@ -26,14 +27,14 @@ UNIVERSE: list[tuple[str, str]] = [
     ("BKNG",  "Consumer Discretionary"), ("MAR",   "Consumer Discretionary"),
     ("GM",    "Consumer Discretionary"), ("F",     "Consumer Discretionary"),
     ("RIVN",  "Consumer Discretionary"), ("UBER",  "Consumer Discretionary"),
-    ("LYFT",  "Consumer Discretionary"), ("ABNB",  "Consumer Discretionary"),
+    ("ABNB",  "Consumer Discretionary"),
 
     # Financials
     ("JPM",   "Financials"), ("BAC",   "Financials"), ("WFC",   "Financials"),
     ("GS",    "Financials"), ("MS",    "Financials"),  ("C",     "Financials"),
-    ("AXP",   "Financials"), ("V",     "Financials"),  ("MA",    "Financials"),
+    ("AXP",   "Financials"),
     ("BLK",   "Financials"), ("SCHW",  "Financials"), ("COF",   "Financials"),
-    ("MET",   "Financials"), ("PRU",   "Financials"), ("USB",   "Financials"),
+    ("MET",   "Financials"), ("USB",   "Financials"),
     ("FISV",  "Financials"),
 
     # Healthcare
@@ -61,21 +62,28 @@ UNIVERSE: list[tuple[str, str]] = [
     ("GOOGL", "Communication Services"), ("META",  "Communication Services"),
     ("NFLX",  "Communication Services"), ("DIS",   "Communication Services"),
     ("CMCSA", "Communication Services"), ("T",     "Communication Services"),
-    ("VZ",    "Communication Services"), ("SNAP",  "Communication Services"),
+    ("VZ",    "Communication Services"),
 
     # Consumer Staples
-    ("PG",    "Consumer Staples"), ("KO",    "Consumer Staples"),
     ("PEP",   "Consumer Staples"), ("WMT",   "Consumer Staples"),
-    ("COST",  "Consumer Staples"), ("PM",    "Consumer Staples"),
+    ("PM",    "Consumer Staples"),
     ("MO",    "Consumer Staples"), ("CL",    "Consumer Staples"),
 
     # Materials
-    ("LIN",   "Materials"), ("APD",   "Materials"), ("FCX",   "Materials"),
-    ("NEM",   "Materials"), ("NUE",   "Materials"), ("ALB",   "Materials"),
+    ("FCX",   "Materials"),
+    ("NEM",   "Materials"), ("NUE",   "Materials"),
 
     # Real Estate & Utilities
-    ("AMT",   "Real Estate"), ("PLD",  "Real Estate"),
-    ("NEE",   "Utilities"),   ("DUK",  "Utilities"),
+    ("AMT",   "Real Estate"),
+
+    # Added 2026-12-05 (argus#2284)
+    ("ORCL",  "Technology"), ("DELL",  "Technology"), ("CSCO",  "Technology"),
+    ("TJX",   "Consumer Discretionary"),
+    ("HOOD",  "Financials"), ("PYPL",  "Financials"),
+    ("KMB",   "Consumer Staples"), ("KDP",   "Consumer Staples"), ("MDLZ",  "Consumer Staples"),
+    ("CRH",   "Materials"),
+    ("WELL",  "Real Estate"), ("DLR",  "Real Estate"),
+    ("CEG",   "Utilities"),   ("VST",  "Utilities"),
 ]
 
 SECTOR_MAP: dict[str, str] = {ticker: sector for ticker, sector in UNIVERSE}

@@ -40,6 +40,20 @@ def make_query(data: list) -> MagicMock:
 
 
 @pytest.fixture(autouse=True)
+def _quiet_market(monkeypatch):
+    """No test reads the live market for the safeguards (argus#2284): VIX and futures answer calm, and the paper rules read nothing."""
+    import core.safeguards as sg
+    monkeypatch.setattr(sg, "_read_vix_futures", lambda: ({"value": 15.0}, {"S&P500": {"change_pct": 0.1}, "Nasdaq": {"change_pct": 0.1},
+                                                                            "Dow": {"change_pct": 0.1}, "avg_change_pct": 0.1}))
+    monkeypatch.setattr(sg, "announcement_today", lambda: [])
+    monkeypatch.setattr(sg, "moves_with", lambda tickers: {})
+    monkeypatch.setattr(sg, "_write", lambda rows: None)
+    monkeypatch.setattr(sg, "settle_log", lambda *a, **k: 0)
+    monkeypatch.setattr(sg, "_crash_rules_on", lambda: True)
+    monkeypatch.setattr("core.alpaca.get_market_move_since_open", lambda: 0.0)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_database(monkeypatch):
     """
     No test may open a real database connection.

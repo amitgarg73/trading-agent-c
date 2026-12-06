@@ -5,20 +5,10 @@ from datetime import date
 from typing import Any
 
 
-_SECTOR_MAP: dict[str, str] = {
-    "AAPL": "Technology", "MSFT": "Technology", "NVDA": "Technology",
-    "AMD":  "Technology", "GOOGL": "Technology", "META": "Technology",
-    "AMZN": "Consumer Discretionary", "TSLA": "Consumer Discretionary",
-    "JPM":  "Financials", "BAC": "Financials", "GS": "Financials",
-    "JNJ":  "Healthcare",  "UNH": "Healthcare", "ABBV": "Healthcare",
-    "XOM":  "Energy",      "CVX": "Energy",
-    "CAT":  "Industrials", "BA": "Industrials",
-    "PG":   "Consumer Staples", "KO": "Consumer Staples",
-}
-
-
 def _get_sector(ticker: str) -> str:
-    return _SECTOR_MAP.get(ticker, "Other")
+    # argus#2284: the pool is the one list of sectors. The short list that stood here knew 20 names and called the rest "Other".
+    from scanner.universe import get_sector
+    return get_sector(ticker)
 
 
 def get_open_positions() -> list[dict[str, Any]]:

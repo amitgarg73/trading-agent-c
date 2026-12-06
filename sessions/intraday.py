@@ -519,6 +519,12 @@ def _place_intraday_trades(
         except Exception as exc:                               # never let telemetry break a trade
             print(f"  [intraday] skip trace failed for {ticker}: {exc}")
 
+    # argus#2284: the crash rules, read again at every round. A block covers this round's buys only.
+    from core.safeguards import screen_entries
+    crash_blocked = screen_entries(
+        [p for p in proposals.get("proposals", []) if p["ticker"] in approved_tickers and p["ticker"] not in already_entered and p["ticker"] not in held_at_broker],
+        "intraday", tracer, session_id)
+
     for p in proposals.get("proposals", []):
         ticker = p["ticker"]
         if ticker not in approved_tickers:
@@ -534,6 +540,9 @@ def _place_intraday_trades(
             continue
         if ticker in held_at_broker:
             _skip(ticker, "already_held_at_broker")
+            continue
+        if ticker in crash_blocked:
+            _skip(ticker, "market_crash_rule", rule=crash_blocked[ticker])
             continue
         already_entered.add(ticker)
         shares   = p.get("shares") or int(p["position_size"] / p["entry_price"])
