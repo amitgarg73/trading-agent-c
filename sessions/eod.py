@@ -654,6 +654,14 @@ def main(argv: Optional[list[str]] = None) -> None:
     except Exception as e:
         print(f"[eod] server judge backfill error (continuing): {e}")
 
+    # argus#2284: the missed-trade tally. Writes what each of today's screened buys came to. Never affects EOD.
+    try:
+        from core.safeguards import settle_log
+        from core import params as strategy_params
+        print(f"[eod] safeguard tally: {settle_log(strategy_params.load_params().trail_pct)} row(s) settled.")
+    except Exception as e:
+        print(f"[eod] safeguard tally error (continuing): {e}")
+
     print(f"[eod] Complete. P&L=${pnl_sign}{perf.realized_pnl:.2f}, "
           f"{perf.trades_total} trade(s).")
 

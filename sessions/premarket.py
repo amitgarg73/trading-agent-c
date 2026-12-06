@@ -53,6 +53,13 @@ def _execute_trades(trades: list[dict], session_id: str, trail_pct: float, max_e
     today  = date.today().isoformat()
     now_   = datetime.utcnow().isoformat()
     client = get_client()
+    from core.safeguards import screen_entries
+    crash_blocked = screen_entries(trades, "premarket_or_deferred", tracer, session_id)   # argus#2284
+    for t, rule in crash_blocked.items():
+        if tracer:
+            tracer.log_skip("orchestrator", reason="market_crash_rule", skip_type="design", entity_id=t, detail={"rule": rule})
+    # Taken off the caller's list too, so the session's count and alert report what was bought rather than what was proposed.
+    trades[:] = [t for t in trades if t["ticker"] not in crash_blocked]
     for trade in trades:
         shares = trade.get("shares") or int(trade["position_size"] / trade["entry_price"])
         order_id, fill_price = submit_bracket_order(
@@ -118,7 +125,14 @@ def _execute_opening_orders(trades: list[dict], session_id: str, tracer=None, on
     now_   = datetime.utcnow().isoformat()
     client = get_client()
     submitted = 0
+    from core.safeguards import screen_entries
+    crash_blocked = screen_entries(trades, "opening", tracer, session_id)   # argus#2284
     for trade in trades:
+        if trade["ticker"] in crash_blocked:
+            if tracer:
+                tracer.log_skip("orchestrator", reason="market_crash_rule", skip_type="design", entity_id=trade["ticker"],
+                                detail={"rule": crash_blocked[trade["ticker"]]})
+            continue
         shares = trade.get("shares") or int(trade["position_size"] / trade["entry_price"])
         if shares <= 0:
             continue
@@ -464,6 +478,8 @@ def main(bypass_checks: bool = False) -> None:
                     "would_have_blocked_trading": decision == "SKIP",
                     "acted_on": False,
                 })
+                from core.safeguards import record_ai_view
+                record_ai_view(market_report, session_id)   # argus#2284: kept to be scored; it never blocks
             except Exception as e:
                 print(f"  [premarket] Market read failed (non-fatal, observation only): {e}")
                 tracer.log_error("market", f"observation-only read failed: {e}")

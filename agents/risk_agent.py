@@ -123,4 +123,6 @@ def run_risk_agent(
         inputs=[s for s in (tracer.last_span_for("research"),) if s] or None,
         max_turns=6,
     )
-    return parse_json_response(text)
+    # argus#2284: the fixed limits are enforced in code on the agent's answer. It can only take an approval away.
+    from core.limits import enforce
+    return enforce(trade_proposals, parse_json_response(text), params, tracer)
