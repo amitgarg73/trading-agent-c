@@ -65,7 +65,8 @@ def get_futures() -> dict[str, Any]:
         changes = []
         times: list = []
         for name, symbol in _FUTURES.items():
-            hist = yf.Ticker(symbol).history(period="2d")
+            # 5d, not 2d: futures open Sunday evening, so on a Monday "2d" holds one daily bar (the previous close is missing) and every change reads 0.0.
+            hist = yf.Ticker(symbol).history(period="5d")
             if len(hist):
                 times.append(_last_index(hist))
             if len(hist) >= 2:
