@@ -120,6 +120,18 @@ class TestGetFutures:
             result = get_futures()
         assert "S&P500" in result and "Nasdaq" in result and "Dow" in result
 
+    def test_asks_for_enough_days_to_hold_the_previous_close_on_a_monday(self):
+        """Monday 7 Dec 2026: history(period="2d") returned one bar for ES=F, NQ=F and YM=F, so all three changes read 0.0 and the crash rules ran on VIX alone."""
+        seen = []
+        def factory(symbol):
+            m = MagicMock()
+            m.history.side_effect = lambda period: (seen.append(period), _make_hist(4000, 3960))[1]
+            return m
+        with patch("agents.tools.market_tools.yf.Ticker", side_effect=factory):
+            result = get_futures()
+        assert seen == ["5d", "5d", "5d"]
+        assert result["S&P500"]["change_pct"] == pytest.approx(-1.0, rel=1e-2)
+
     def test_returns_error_on_exception(self):
         with patch("agents.tools.market_tools.yf.Ticker", side_effect=Exception("timeout")):
             result = get_futures()
